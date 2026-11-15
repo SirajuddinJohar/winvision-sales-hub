@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -45,11 +45,7 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
   const [callDetails, setCallDetails] = useState<CallDetail[]>([]);
   const [loadingDetails, setLoadingDetails] = useState(false);
 
-  useEffect(() => {
-    fetchTodaySetups();
-  }, []);
-
-  const fetchTodaySetups = async () => {
+  const fetchTodaySetups = useCallback(async () => {
     setLoading(true);
     try {
       const today = format(new Date(), 'yyyy-MM-dd');
@@ -81,13 +77,15 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
 
       if (setupsError) throw setupsError;
 
-      // Fetch today's completed calls (daily_working records)
-      const { data: dailyWorkingData, error: dwError } = await supabase
-        .from('daily_working')
-        .select('mr_id, doctor_id')
-        .eq('work_date', today);
+      // Daily calls track completed visits even when no order was placed.
+      const { data: dailyCallsData, error: callsError } = await supabase
+        .from('daily_calls')
+        .select('mr_id, target_id')
+        .eq('date', today)
+        .eq('target_type', 'doctor')
+        .eq('status', 'complete');
 
-      if (dwError) throw dwError;
+      if (callsError) throw callsError;
 
       // Fetch all area_doctor_visits to know total doctors per area per MR
       const { data: areaDoctorVisitsData, error: advError } = await supabase
@@ -108,10 +106,14 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
         const uniqueDoctors = [...new Set(doctorsInSelectedAreas)];
         const totalCalls = uniqueDoctors.length;
 
-        // Count completed calls for this MR today
-        const completedCalls = (dailyWorkingData || [])
-          .filter(dw => dw.mr_id === user.id)
-          .length;
+        // Count only unique completed doctors from this MR's selected areas.
+        const plannedDoctorIds = new Set(uniqueDoctors);
+        const completedDoctorIds = new Set(
+          (dailyCallsData || [])
+            .filter(call => call.mr_id === user.id && plannedDoctorIds.has(call.target_id))
+            .map(call => call.target_id)
+        );
+        const completedCalls = completedDoctorIds.size;
 
         return {
           id: setup?.id || user.id,
@@ -133,7 +135,27 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [asmId]);
+
+  useEffect(() => {
+    void fetchTodaySetups();
+  }, [fetchTodaySetups]);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel(`mr-daily-status-${asmId ?? 'admin'}-${Math.random().toString(36).slice(2)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_calls' }, () => {
+        void fetchTodaySetups();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_working_setup' }, () => {
+        void fetchTodaySetups();
+      })
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [asmId, fetchTodaySetups]);
 
   const fetchCallDetails = async (mr: MRSetup) => {
     setLoadingDetails(true);
@@ -141,18 +163,37 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
     try {
       const today = format(new Date(), 'yyyy-MM-dd');
 
-      // Fetch daily_working records for this MR today with doctor details
-      const { data: dailyWorkingData, error } = await supabase
+      // Use the call-status records, including completed visits without orders.
+      const [{ data: callsData, error: callsError }, { data: areaVisits, error: areaError }] = await Promise.all([
+        supabase
+          .from('daily_calls')
+          .select('id, target_id, created_at')
+          .eq('mr_id', mr.mr_id)
+          .eq('date', today)
+          .eq('target_type', 'doctor')
+          .eq('status', 'complete')
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('area_doctor_visits')
+          .select('doctor_id, area_id')
+          .eq('created_by', mr.mr_id)
+          .in('area_id', mr.selected_areas),
+      ]);
+
+      if (callsError) throw callsError;
+      if (areaError) throw areaError;
+
+      const plannedDoctorIds = new Set((areaVisits || []).map(visit => visit.doctor_id));
+      const visibleCalls = (callsData || []).filter(call => plannedDoctorIds.has(call.target_id));
+      const doctorIds = [...new Set(visibleCalls.map(call => call.target_id))];
+
+      const { data: dailyWorkingData, error: workingError } = await supabase
         .from('daily_working')
-        .select('id, doctor_id, created_at, order_details, sample_details')
+        .select('doctor_id, order_details, sample_details')
         .eq('mr_id', mr.mr_id)
-        .eq('work_date', today)
-        .order('created_at', { ascending: true });
+        .eq('work_date', today);
 
-      if (error) throw error;
-
-      // Get doctor IDs to fetch their details
-      const doctorIds = (dailyWorkingData || []).map(dw => dw.doctor_id);
+      if (workingError) throw workingError;
       
       if (doctorIds.length > 0) {
         const { data: doctorsData, error: doctorError } = await supabase
@@ -162,18 +203,19 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
 
         if (doctorError) throw doctorError;
 
-        const details: CallDetail[] = (dailyWorkingData || []).map(dw => {
-          const doctor = (doctorsData || []).find(d => d.id === dw.doctor_id);
-          const orderDetails = dw.order_details as any[] || [];
-          const sampleDetails = dw.sample_details as any[] || [];
+        const details: CallDetail[] = visibleCalls.map(call => {
+          const doctor = (doctorsData || []).find(d => d.id === call.target_id);
+          const workRecord = (dailyWorkingData || []).find(dw => dw.doctor_id === call.target_id);
+          const orderDetails = workRecord?.order_details as any[] || [];
+          const sampleDetails = workRecord?.sample_details as any[] || [];
           
           return {
-            id: dw.id,
-            doctor_id: dw.doctor_id,
+            id: call.id,
+            doctor_id: call.target_id,
             doctor_name: doctor?.name || 'Unknown Doctor',
             doctor_specialty: doctor?.specialty || '',
             doctor_area: doctor?.area || '',
-            created_at: dw.created_at,
+            created_at: call.created_at,
             has_order: orderDetails.length > 0,
             has_sample: sampleDetails.length > 0
           };

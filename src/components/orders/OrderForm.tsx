@@ -63,37 +63,48 @@ const OrderForm = ({ onSuccess, onCancel }: OrderFormProps) => {
   });
 
   const watchedProducts = watch('products');
+  const selectedDistributorId = watch('distributor_id') || '';
   const totalAmount = watchedProducts.reduce((sum, item) => sum + (item.quantity || 0) * (item.unit_price || 0), 0);
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const { data: pharmaciesData } = await supabase
+        const { data: pharmaciesData, error: pharmaciesError } = await supabase
           .from('pharmacies')
           .select('id, name, city, contact_person')
           .order('name');
 
-        const { data: productsData } = await supabase
+        const { data: productsData, error: productsError } = await supabase
           .from('products')
           .select('id, name, price, category')
           .order('name');
 
-        const { data: distributorsData } = await supabase
+        const { data: distributorsData, error: distributorsError } = await supabase
           .from('Distributors')
           .select('id, name, address')
           .order('name');
 
-        const { data: doctorsData } = await supabase
+        const { data: doctorsData, error: doctorsError } = await supabase
           .from('doctors')
           .select('id, name, specialty, area')
           .order('name');
+
+        if (pharmaciesError) throw pharmaciesError;
+        if (productsError) throw productsError;
+        if (distributorsError) throw distributorsError;
+        if (doctorsError) throw doctorsError;
 
         setPharmacies(pharmaciesData || []);
         setProducts(productsData || []);
         setDistributors(distributorsData || []);
         setDoctors(doctorsData || []);
       } catch (error) {
-        console.error('Error fetching data:', error);
+        console.error('Error fetching order form data:', error);
+        toast({
+          title: 'Could not load order options',
+          description: 'Check your connection and try opening the order form again.',
+          variant: 'destructive',
+        });
       }
     };
 
@@ -398,8 +409,9 @@ const OrderForm = ({ onSuccess, onCancel }: OrderFormProps) => {
 
             <div className="space-y-2">
               <Label htmlFor="distributor_id">Distributor *</Label>
-              <Select 
-                onValueChange={(value) => setValue('distributor_id', value)} 
+              <Select
+                value={selectedDistributorId}
+                onValueChange={(value) => setValue('distributor_id', value, { shouldValidate: true })}
                 required
               >
                 <SelectTrigger>
