@@ -106,11 +106,11 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
         const uniqueDoctors = [...new Set(doctorsInSelectedAreas)];
         const totalCalls = uniqueDoctors.length;
 
-        // Count only unique completed doctors from this MR's selected areas.
-        const plannedDoctorIds = new Set(uniqueDoctors);
+        // Count every unique completed doctor call for this MR today. Calls can
+        // remain valid even when an area assignment was changed after the visit.
         const completedDoctorIds = new Set(
           (dailyCallsData || [])
-            .filter(call => call.mr_id === user.id && plannedDoctorIds.has(call.target_id))
+            .filter(call => call.mr_id === user.id)
             .map(call => call.target_id)
         );
         const completedCalls = completedDoctorIds.size;
@@ -164,27 +164,18 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
       const today = format(new Date(), 'yyyy-MM-dd');
 
       // Use the call-status records, including completed visits without orders.
-      const [{ data: callsData, error: callsError }, { data: areaVisits, error: areaError }] = await Promise.all([
-        supabase
-          .from('daily_calls')
-          .select('id, target_id, created_at')
-          .eq('mr_id', mr.mr_id)
-          .eq('date', today)
-          .eq('target_type', 'doctor')
-          .eq('status', 'complete')
-          .order('created_at', { ascending: true }),
-        supabase
-          .from('area_doctor_visits')
-          .select('doctor_id, area_id')
-          .eq('created_by', mr.mr_id)
-          .in('area_id', mr.selected_areas),
-      ]);
+      const { data: callsData, error: callsError } = await supabase
+        .from('daily_calls')
+        .select('id, target_id, created_at')
+        .eq('mr_id', mr.mr_id)
+        .eq('date', today)
+        .eq('target_type', 'doctor')
+        .eq('status', 'complete')
+        .order('created_at', { ascending: true });
 
       if (callsError) throw callsError;
-      if (areaError) throw areaError;
 
-      const plannedDoctorIds = new Set((areaVisits || []).map(visit => visit.doctor_id));
-      const visibleCalls = (callsData || []).filter(call => plannedDoctorIds.has(call.target_id));
+      const visibleCalls = callsData || [];
       const doctorIds = [...new Set(visibleCalls.map(call => call.target_id))];
 
       const { data: dailyWorkingData, error: workingError } = await supabase
@@ -315,7 +306,7 @@ const MRDailyWorkingDashboard = ({ asmId }: { asmId?: string } = {}) => {
             ) : (
               mrSetups.map((mr) => {
                 const progressPercentage = mr.totalCalls > 0 
-                  ? Math.round((mr.completedCalls / mr.totalCalls) * 100) 
+                  ? Math.min(100, Math.round((mr.completedCalls / mr.totalCalls) * 100))
                   : 0;
 
                 return (

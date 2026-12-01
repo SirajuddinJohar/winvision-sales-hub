@@ -22,6 +22,7 @@ const fmtINR = (n: number) =>
 
 interface OrderRow { id: string; order_date: string; total_amount: number | null; doctor_id: string | null; mr_id: string }
 interface DailyRow { work_date: string; doctor_id: string | null; distributor_id: string | null; sample_details: any; mr_id: string }
+interface DailyCallRow { date: string; mr_id: string; target_id: string; target_type: string; status: string }
 interface ExpenseRow { amount: number | null; expense_date: string; mr_id: string }
 interface MRRow { id: string; name: string; email: string }
 
@@ -40,6 +41,7 @@ const MonthlyReports = () => {
   const [targetsRows, setTargetsRows] = useState<any[]>([]);
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [dailyRows, setDailyRows] = useState<DailyRow[]>([]);
+  const [callRows, setCallRows] = useState<DailyCallRow[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
   const [workingDaysByMr, setWorkingDaysByMr] = useState<Record<string, number>>({});
 
@@ -81,35 +83,45 @@ const MonthlyReports = () => {
         .gte('order_date', monthStart).lte('order_date', monthEnd);
       let dQ = supabase.from('daily_working').select('work_date, doctor_id, distributor_id, sample_details, mr_id')
         .gte('work_date', monthStart).lte('work_date', monthEnd);
+      let cQ = supabase.from('daily_calls').select('date, mr_id, target_id, target_type, status')
+        .gte('date', monthStart).lte('date', monthEnd);
+      let sQ = supabase.from('daily_working_setup').select('work_date, mr_id, work_type')
+        .gte('work_date', monthStart).lte('work_date', monthEnd);
       let eQ = supabase.from('expenses').select('amount, expense_date, mr_id')
         .gte('expense_date', monthStart).lte('expense_date', monthEnd);
-      let pQ = supabase.from('tour_plans').select('user_id, tour_plan_days(date, is_holiday, is_weekly_off)')
-        .eq('month', month).eq('year', year);
 
       if (mrFilter) {
         tQ = tQ.eq('mr_id', mrFilter);
         oQ = oQ.eq('mr_id', mrFilter);
         dQ = dQ.eq('mr_id', mrFilter);
+        cQ = cQ.eq('mr_id', mrFilter);
+        sQ = sQ.eq('mr_id', mrFilter);
         eQ = eQ.eq('mr_id', mrFilter);
-        pQ = pQ.eq('user_id', mrFilter);
       }
 
-      const [tRes, oRes, dRes, eRes, pRes] = await Promise.all([tQ, oQ, dQ, eQ, pQ]);
+      const [tRes, oRes, dRes, cRes, sRes, eRes] = await Promise.all([tQ, oQ, dQ, cQ, sQ, eQ]);
       if (tRes.error) throw tRes.error;
       if (oRes.error) throw oRes.error;
       if (dRes.error) throw dRes.error;
+      if (cRes.error) throw cRes.error;
+      if (sRes.error) throw sRes.error;
       if (eRes.error) throw eRes.error;
 
       setTargetsRows(tRes.data || []);
       setOrders((oRes.data || []) as any);
       setDailyRows((dRes.data || []) as any);
+      setCallRows((cRes.data || []) as DailyCallRow[]);
       setExpenses((eRes.data || []) as any);
 
-      const wdMap: Record<string, number> = {};
-      (pRes.data || []).forEach((p: any) => {
-        const days = (p.tour_plan_days || []).filter((d: any) => !d.is_holiday && !d.is_weekly_off).length;
-        wdMap[p.user_id] = (wdMap[p.user_id] || 0) + days;
+      const workDatesByMr = new Map<string, Set<string>>();
+      (sRes.data || []).forEach((setup: any) => {
+        if (setup.work_type !== 'on_field') return;
+        const dates = workDatesByMr.get(setup.mr_id) || new Set<string>();
+        dates.add(setup.work_date);
+        workDatesByMr.set(setup.mr_id, dates);
       });
+      const wdMap: Record<string, number> = {};
+      workDatesByMr.forEach((dates, mrId) => { wdMap[mrId] = dates.size; });
       setWorkingDaysByMr(wdMap);
     } catch (e: any) {
       console.error(e);
@@ -132,6 +144,8 @@ const MonthlyReports = () => {
     targetsRows.forEach(r => ids.add(r.mr_id));
     orders.forEach(r => ids.add(r.mr_id));
     dailyRows.forEach(r => ids.add(r.mr_id));
+    callRows.forEach(r => ids.add(r.mr_id));
+    Object.keys(workingDaysByMr).forEach(id => ids.add(id));
     expenses.forEach(r => ids.add(r.mr_id));
 
     const nameOf = (id: string) => {
@@ -146,7 +160,10 @@ const MonthlyReports = () => {
       const ordersCount = oList.length;
       const orderValue = oList.reduce((s, o) => s + Number(o.total_amount || 0), 0);
       const dList = dailyRows.filter(r => r.mr_id === id);
-      const calls = dList.filter(r => r.doctor_id).length;
+      const completedDoctorCalls = callRows.filter(r =>
+        r.mr_id === id && r.target_type === 'doctor' && r.status === 'complete'
+      );
+      const calls = new Set(completedDoctorCalls.map(r => `${r.date}:${r.target_id}`)).size;
       const distVisits = dList.filter(r => r.distributor_id).length;
       const samples = dList.reduce((s, r) => {
         const arr = Array.isArray(r.sample_details) ? r.sample_details : [];
@@ -154,7 +171,7 @@ const MonthlyReports = () => {
       }, 0);
       const exp = expenses.filter(e => e.mr_id === id).reduce((s, e) => s + Number(e.amount || 0), 0);
       const wd = workingDaysByMr[id] || 0;
-      const expectedCalls = (wd || daysInMonth) * CALLS_PER_DAY_TARGET;
+      const expectedCalls = wd * CALLS_PER_DAY_TARGET;
       const expectedOrders = wd || Math.round(daysInMonth * 0.7);
       const achPct = tgt > 0 ? (ach / tgt) * 100 : 0;
       return {
@@ -164,7 +181,7 @@ const MonthlyReports = () => {
         workingDays: wd,
       };
     }).sort((a, b) => b.orderValue - a.orderValue);
-  }, [targetsRows, orders, dailyRows, expenses, workingDaysByMr, mrList, isAdmin, selectedMr, user, daysInMonth]);
+  }, [targetsRows, orders, dailyRows, callRows, expenses, workingDaysByMr, mrList, isAdmin, selectedMr, user, daysInMonth]);
 
   // Totals row
   const totals = useMemo(() => {
