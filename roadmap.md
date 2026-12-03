@@ -3,3 +3,7 @@
 - [x] Verify build, Android sync, and security findings
 - [x] Fix Android sign-in profile loading and add a visible recovery screen
 - [ ] Rebuild the APK locally from the updated project (requires the user's Windows Android tools)
+- [ ] Load distributor-specific product stock and PTR in the MR order form
+- [ ] Reserve distributor stock atomically when orders are placed
+- [ ] Add actual distributor-product quantities and PTR from the user's inventory sheet
+- [ ] Tighten work-area reads to the audience the user selects

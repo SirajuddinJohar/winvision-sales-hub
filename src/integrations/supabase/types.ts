@@ -1926,6 +1926,18 @@ export type Database = {
       }
       is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
       is_asm_of: { Args: { _mr_id: string }; Returns: boolean }
+      place_distributor_order: {
+        Args: {
+          p_distributor_id: string
+          p_doctor_id: string
+          p_items: Json
+          p_order_date: string
+        }
+        Returns: {
+          order_id: string
+          total_amount: number
+        }[]
+      }
       tour_plan_edit_count: { Args: { _tour_plan_id: string }; Returns: number }
     }
     Enums: {
